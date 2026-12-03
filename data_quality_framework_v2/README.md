@@ -15,6 +15,7 @@ All notebooks are **Fabric Python notebooks** (Language = *Python*, not PySpark)
 | `02_dq_rule_onboarding` | Rule details → `dq_rule_catalog` (MERGE), with a test cell | When rules are added or changed |
 | `03_dq_runner` | Runs all active rules, writes issues, counts (overall + per OU), CSVs, OU dimension | Scheduled |
 | `04_dq_export_tables` | Loads each rule's CSV into `Exports.dq_rule_<id>` | Scheduled, after `03` |
+| `05_dq_rule_onboarding_csv` | Functional team's `rule_catalog.csv` → checks → `dq_rule_catalog` (same MERGE as `02`) | Scheduled, **first** in the pipeline |
 
 ## Rule files (`Files/dq_rules/`)
 
@@ -93,11 +94,28 @@ semantic model first, then drop them.
 
 ### Daily pipeline
 ```
-[Notebook] 03_dq_runner ─┬─> [Notebook] 04_dq_export_tables
-                         └─> [Copy data] Files/dq_exports/latest/*.csv -> SharePoint   (unchanged from v1)
+[Notebook] 05_dq_rule_onboarding_csv --on completion--> [Notebook] 03_dq_runner ─┬─> [Notebook] 04_dq_export_tables
+                                                                         └─> [Copy data] Files/dq_exports/latest/*.csv -> SharePoint
 ```
 The old `04_dq_export` (CSV) and `05_dq_export_tables` are no longer needed: the runner writes the CSVs itself, and
 `04_dq_export_tables` reads them.
+
+### Rules maintained by the functional team (CSV)
+The functional team can manage rules with no notebook access. They edit files in `Files/dq_rules/`:
+- `rules/*.sql` and `population/*.sql`: add or change the queries
+- `rule_catalog.csv`: one row per rule, with the same columns as the catalog (without timestamps). It can be saved from
+  Excel with `,` or `;`. `is_active` accepts true/false/yes/no/1/0.
+
+On the next pipeline run, `05_dq_rule_onboarding_csv` checks every row and MERGEs the valid ones. Invalid rows are skipped,
+and the reasons are written to `Files/dq_rules/rule_catalog_errors.csv`, so the team can fix them themselves. The checks are:
+- whole-number, unique `rule_id`
+- known `level_name`
+- the sql and population files exist
+- valid `is_active`
+
+Rules missing from the CSV are not deleted; set `is_active=false` to stop one. `02` keeps working for manual changes,
+but if a rule is maintained in both, the last one to run wins, so it's better to use one of them per rule.
+The activity runs *on completion*, not *on success*, so a CSV problem never stops the daily run.
 
 ### Adding a rule later
 1. Upload the `.sql` file, and if needed a new population file.

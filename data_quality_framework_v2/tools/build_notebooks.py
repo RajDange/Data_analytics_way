@@ -615,4 +615,98 @@ notebookutils.notebook.exit(f"tables={len(log) - n_err}; errors={n_err}")
 '''),
 ])
 
+
+# =====================================================================================================  05 onboarding from CSV
+save("05_dq_rule_onboarding_csv", [
+("markdown", r"""
+# 05 – DQ Rule Onboarding from CSV
+Reads `Files/dq_rules/rule_catalog.csv` (maintained by the functional team), checks every row and MERGEs the valid
+rows into `dq_rule_catalog` – the same table and the same MERGE as `02_dq_rule_onboarding`.
+
+- Invalid rows are **skipped** (the others still load) and listed in `Files/dq_rules/rule_catalog_errors.csv`,
+  so the functional team sees what to fix without opening a notebook.
+- Rules not in the CSV are left untouched. To stop a rule, set `is_active` to `false`.
+- If the same `rule_id` is also maintained with `02`, the one that runs last wins.
+
+Run it as the **first activity** of the daily pipeline (so CSV changes apply to that run), or on its own.
+"""),
+("code", r"""
+%run 00_dq_config
+"""),
+("code", r"""
+# Step 1: read the CSV (comma or semicolon - Excel in European locales saves with ';')
+CATALOG_CSV = f"{RULES_ROOT}/rule_catalog.csv"
+ERRORS_CSV  = f"{RULES_ROOT}/rule_catalog_errors.csv"
+
+REQUIRED = ["rule_id", "rule_name", "rule_description", "object_name", "level_name", "dimension_name",
+            "sql_file", "denominator_sql", "severity", "business_owner", "is_active"]
+
+csv = pd.read_csv(CATALOG_CSV, sep=None, engine="python", dtype=str, keep_default_na=False, encoding="utf-8-sig")
+csv.columns = [c.strip().lower() for c in csv.columns]
+csv = csv.apply(lambda col: col.str.strip())
+csv = csv[(csv != "").any(axis=1)]                       # ignore empty lines
+missing_cols = [c for c in REQUIRED if c not in csv.columns]
+assert not missing_cols, f"rule_catalog.csv is missing columns: {missing_cols}"
+print(f"{len(csv)} rows in {CATALOG_CSV}")
+"""),
+("code", r"""
+# Step 2: check each row
+TRUE, FALSE = {"true", "yes", "y", "1"}, {"false", "no", "n", "0"}
+dup_ids = set(csv["rule_id"][csv["rule_id"].duplicated(keep=False)])
+valid, errors = [], []
+
+for i, row in csv.iterrows():
+    problems = []
+    if not row["rule_id"].isdigit():
+        problems.append("rule_id must be a whole number")
+    elif row["rule_id"] in dup_ids:
+        problems.append("rule_id appears more than once")
+    for c in ["rule_name", "object_name", "level_name", "sql_file", "denominator_sql"]:
+        if not row[c]:
+            problems.append(f"{c} is empty")
+    if row["level_name"] and row["level_name"] not in TEMPLATE_COLUMNS:
+        problems.append(f"level_name must be one of {list(TEMPLATE_COLUMNS)}")
+    if row["sql_file"] and not os.path.isfile(f"{RULE_SQL_DIR}/{row['sql_file']}"):
+        problems.append(f"sql_file not found in Files/dq_rules/rules/")
+    pop_file = row["denominator_sql"] if row["denominator_sql"].endswith(".sql") else row["denominator_sql"] + ".sql"
+    if row["denominator_sql"] and not os.path.isfile(f"{POPULATION_DIR}/{pop_file}"):
+        problems.append(f"population file {pop_file} not found in Files/dq_rules/population/")
+    if row["is_active"].lower() not in TRUE | FALSE:
+        problems.append("is_active must be true or false")
+
+    if problems:
+        errors.append(dict(csv_line=i + 2, rule_id=row["rule_id"], rule_name=row["rule_name"], problems="; ".join(problems)))
+    else:
+        r = {c: (row[c] or None) for c in REQUIRED}
+        r["rule_id"] = int(row["rule_id"])
+        r["is_active"] = row["is_active"].lower() in TRUE
+        valid.append(r)
+
+pd.DataFrame(errors, columns=["csv_line", "rule_id", "rule_name", "problems"]) \
+  .to_csv(ERRORS_CSV, index=False, encoding="utf-8-sig")
+print(f"valid: {len(valid)}   skipped: {len(errors)}   (details: {ERRORS_CSV})")
+if errors:
+    display(pd.DataFrame(errors))
+"""),
+("code", r"""
+# Step 3: MERGE the valid rows into dq_rule_catalog (same logic as 02)
+if valid:
+    src = pd.DataFrame(valid)
+    ts = now_utc()
+    src["created_ts"] = ts
+    src["modified_ts"] = ts
+    src = to_arrow(src[[f.name for f in SCHEMA_CATALOG]], SCHEMA_CATALOG)
+
+    upd = {c: f"s.{c}" for c in SCHEMA_CATALOG.names if c not in ("rule_id", "created_ts")}
+    (DeltaTable(T_CATALOG)
+        .merge(src, predicate="t.rule_id = s.rule_id", source_alias="s", target_alias="t")
+        .when_matched_update(updates=upd)
+        .when_not_matched_insert_all()
+        .execute())
+    print(f"merged {len(valid)} rule(s) into dq_rule_catalog")
+
+notebookutils.notebook.exit(f"merged={len(valid)}; skipped={len(errors)}")
+"""),
+])
+
 print(sorted(os.listdir(OUT)))

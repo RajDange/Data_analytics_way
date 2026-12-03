@@ -1,0 +1,2 @@
+rule_id,rule_name,rule_description,object_name,level_name,dimension_name,sql_file,denominator_sql,severity,business_owner,is_active
+1,Missing Customer Class 1 or Customer Class 2,Customer Class 1 and Customer Class 2 must both be populated,Customer Master,CUSTOMER_ACCOUNT,Completeness,001_missing_customer_class.sql,account,High,Customer MDM team,true
