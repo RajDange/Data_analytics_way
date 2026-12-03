@@ -45,13 +45,27 @@ from deltalake import DeltaTable, write_deltalake
 # ---------------- Lakehouse ----------------
 LAKEHOUSE   = "Customer_MDM_PoC"
 LH_ROOT     = "/lakehouse/default"                 # default-lakehouse mount in Fabric notebooks
-TABLES_ROOT = f"{LH_ROOT}/Tables"
-FILES_ROOT  = f"{LH_ROOT}/Files"
+FILES_ROOT  = f"{LH_ROOT}/Files"                    # files (CSV, .sql) use the mount
+TABLES_MOUNT = f"{LH_ROOT}/Tables"                 # only for backups in 01_dq_setup
+
+# Delta tables are written through OneLake (abfss), NOT the mount: the mount does not allow the rename a Delta commit needs.
+# IDs are looked up automatically; if that fails, paste them from the lakehouse URL:
+#   .../groups/<WORKSPACE_ID>/lakehouses/<LAKEHOUSE_ID>
+WORKSPACE_ID = ""
+LAKEHOUSE_ID = ""
+if not WORKSPACE_ID:
+    WORKSPACE_ID = notebookutils.runtime.context.get("currentWorkspaceId")
+if not LAKEHOUSE_ID:
+    LAKEHOUSE_ID = notebookutils.lakehouse.get(LAKEHOUSE).get("id")
+TABLES_ROOT = f"abfss://{WORKSPACE_ID}@onelake.dfs.fabric.microsoft.com/{LAKEHOUSE_ID}/Tables"
 DQ_SCHEMA   = "dq"
 EXPORTS_SCHEMA = "Exports"
 
-def tpath(name, schema=DQ_SCHEMA):                 # Delta table folder
+def tpath(name, schema=DQ_SCHEMA):                 # Delta table (OneLake path)
     return f"{TABLES_ROOT}/{schema}/{name}"
+
+def tmount(path):                                  # same table as a local folder (backups only)
+    return path.replace(TABLES_ROOT, TABLES_MOUNT)
 
 # ---------------- Tables (same names as v1, so the semantic model keeps its tables) ----------------
 T_CATALOG        = tpath("dq_rule_catalog")
@@ -180,9 +194,20 @@ def to_text(s):
 def to_arrow(df, schema):
     return pa.Table.from_pandas(df, schema=schema, preserve_index=False)
 
+def storage_options(path):
+    if path.startswith("abfss://"):
+        return {"bearer_token": notebookutils.credentials.getToken("storage"), "use_fabric_endpoint": "true"}
+    return None
+
+def dt(path):                                      # open a Delta table
+    return DeltaTable(path, storage_options=storage_options(path))
+
+def is_delta(path):
+    return DeltaTable.is_deltatable(path, storage_options=storage_options(path))
+
 def delta_write(path, table, mode, schema_mode=None, partition_by=None):
     """write_deltalake that works on both older (0.x) and newer (1.x) deltalake versions."""
-    kwargs = {"mode": mode}
+    kwargs = {"mode": mode, "storage_options": storage_options(path)}
     if schema_mode:
         kwargs["schema_mode"] = schema_mode
     if partition_by:
@@ -196,8 +221,8 @@ def delta_write(path, table, mode, schema_mode=None, partition_by=None):
             raise
 
 def delta_delete(path, predicate):
-    if DeltaTable.is_deltatable(path):
-        DeltaTable(path).delete(predicate)
+    if is_delta(path):
+        dt(path).delete(predicate)
 
 def read_text(path):
     with open(path, encoding="utf-8-sig") as f:                # utf-8-sig: ignores a BOM from Windows editors
@@ -206,7 +231,7 @@ def read_text(path):
 def sql_endpoint():
     return notebookutils.data.connect_to_artifact(LAKEHOUSE, type="Lakehouse")
 
-print(f"DQ config v2 loaded: tables in {TABLES_ROOT}/{DQ_SCHEMA}, rules in {RULES_ROOT}")
+print(f"DQ config v2 loaded: tables in {TABLES_ROOT}/{DQ_SCHEMA}\nrules in {RULES_ROOT}")
 '''),
 ])
 
@@ -254,24 +279,26 @@ os.makedirs(backup_dir, exist_ok=True)
 
 for path, schema in RECREATE.items():
     name = os.path.basename(path)
-    if os.path.exists(path):
-        shutil.copytree(path, f"{backup_dir}/{name}")
-        shutil.rmtree(path)
+    local = tmount(path)
+    if os.path.exists(local):
+        if not os.path.exists(f"{backup_dir}/{name}"):
+            shutil.copytree(local, f"{backup_dir}/{name}")
+        shutil.rmtree(local)
         print(f"backed up + removed: {name}")
-    write_deltalake(path, schema.empty_table(), mode="overwrite")
+    delta_write(path, schema.empty_table(), mode="overwrite")
     print(f"created: {name}")
 '''),
 ("code", r'''
 # Step 2: new tables (issues current / history)
 for path, schema in NEW.items():
     name = os.path.basename(path)
-    if DeltaTable.is_deltatable(path):
+    if is_delta(path):
         print(f"exists, left as is: {name}")
         continue
     if path == T_ISSUES_HISTORY:
-        write_deltalake(path, schema.empty_table(), mode="overwrite", partition_by=["DQ_DETECTED_DATE"])
+        delta_write(path, schema.empty_table(), mode="overwrite", partition_by=["DQ_DETECTED_DATE"])
     else:
-        write_deltalake(path, schema.empty_table(), mode="overwrite")
+        delta_write(path, schema.empty_table(), mode="overwrite")
     print(f"created: {name}")
 '''),
 ("code", r'''
@@ -343,13 +370,13 @@ src["modified_ts"] = ts
 src = to_arrow(src[[f.name for f in SCHEMA_CATALOG]], SCHEMA_CATALOG)
 
 upd = {c: f"s.{c}" for c in SCHEMA_CATALOG.names if c not in ("rule_id", "created_ts")}
-(DeltaTable(T_CATALOG)
+(dt(T_CATALOG)
     .merge(src, predicate="t.rule_id = s.rule_id", source_alias="s", target_alias="t")
     .when_matched_update(updates=upd)
     .when_not_matched_insert_all()
     .execute())
 
-DeltaTable(T_CATALOG).to_pandas().sort_values("rule_id")
+dt(T_CATALOG).to_pandas().sort_values("rule_id")
 '''),
 ])
 
@@ -382,7 +409,7 @@ if REPLACE_SAME_DAY_RUN:
         delta_delete(path, f"{col} = '{run_date_s}'")
 
 conn  = sql_endpoint()
-rules = (DeltaTable(T_CATALOG).to_pandas()
+rules = (dt(T_CATALOG).to_pandas()
             .query("is_active == True")
             .sort_values("rule_id"))
 
@@ -580,8 +607,8 @@ Run in the pipeline **after** `03_dq_runner`. It reads the CSVs, so the queries 
 %run 00_dq_config
 '''),
 ("code", r'''
-files   = DeltaTable(T_EXPORT_FILES).to_pandas()
-catalog = DeltaTable(T_CATALOG).to_pandas()[["rule_id", "rule_name"]]
+files   = dt(T_EXPORT_FILES).to_pandas()
+catalog = dt(T_CATALOG).to_pandas()[["rule_id", "rule_name"]]
 files   = files.merge(catalog, on="rule_id", how="left").query("status == 'SUCCESS'").sort_values("rule_id")
 exported_at = now_utc()
 log = []
@@ -698,7 +725,7 @@ if valid:
     src = to_arrow(src[[f.name for f in SCHEMA_CATALOG]], SCHEMA_CATALOG)
 
     upd = {c: f"s.{c}" for c in SCHEMA_CATALOG.names if c not in ("rule_id", "created_ts")}
-    (DeltaTable(T_CATALOG)
+    (dt(T_CATALOG)
         .merge(src, predicate="t.rule_id = s.rule_id", source_alias="s", target_alias="t")
         .when_matched_update(updates=upd)
         .when_not_matched_insert_all()

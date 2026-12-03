@@ -18,9 +18,13 @@ class Conn:
         if "dq_ou_region_map" in sql: raise Exception("Invalid object name dq.dq_ou_region_map")
         return pd.read_sql_query(sql, db)
 nu=types.SimpleNamespace(data=types.SimpleNamespace(connect_to_artifact=lambda *a,**k: Conn()),
-                         notebook=types.SimpleNamespace(exit=lambda v: print("EXIT:", v)))
+                         notebook=types.SimpleNamespace(exit=lambda v: print("EXIT:", v)),
+                         runtime=types.SimpleNamespace(context={"currentWorkspaceId":"ws-guid"}),
+                         lakehouse=types.SimpleNamespace(get=lambda n: {"id":"lh-guid"}),
+                         credentials=types.SimpleNamespace(getToken=lambda a: "tok"))
 g={"notebookutils":nu, "display":lambda x: print(x.to_string() if hasattr(x,"to_string") else x)}
 cfg=cells("00_dq_config")[0].replace('LH_ROOT     = "/lakehouse/default"', f'LH_ROOT = "{ROOT}"')
+cfg=cfg.replace('TABLES_ROOT = f"abfss://{WORKSPACE_ID}@onelake.dfs.fabric.microsoft.com/{LAKEHOUSE_ID}/Tables"', 'TABLES_ROOT = TABLES_MOUNT')
 cfg=cfg.replace('CUSTOMER_SITE     = CUSTOMER_ACCOUNT + []', 'CUSTOMER_SITE = CUSTOMER_ACCOUNT + ["CUST_ACCT_SITE_ID", "POSTAL_CODE"]')
 exec(cfg,g)
 # pretend an old v1 table exists (to test backup)
