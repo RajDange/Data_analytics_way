@@ -4,18 +4,18 @@ The functional team writes each rule as a **T-SQL query in a `.sql` file**, in o
 executes the query **unchanged on the lakehouse SQL analytics endpoint**, the same engine the functional team tests on, so the
 results match theirs. All rules load into **one issues table**, which feeds the Power BI drill-through.
 
-All notebooks are **Fabric Python notebooks** (Language = *Python*, not PySpark) with `Customer_MDM_PoC` as default lakehouse.
+All notebooks have the suffix `_v2` (the v1 notebooks with the same base names stay as they are). They are **Fabric Python notebooks** (Language = *Python*, not PySpark) with `Customer_MDM_PoC` as default lakehouse.
 
 ## Notebooks
 
 | Notebook | Purpose | When |
 |---|---|---|
-| `00_dq_config` | Paths, table names, **templates**, schemas, helpers | Never on its own – loaded with `%run` |
-| `01_dq_setup` | Cut-over: backs up and recreates the changed tables, creates the new ones and the rule folders | **Once** |
-| `02_dq_rule_onboarding` | Rule details → `dq_rule_catalog` (MERGE), with a test cell | When rules are added or changed |
-| `03_dq_runner` | Runs all active rules, writes issues, counts (overall + per OU), CSVs, OU dimension | Scheduled |
-| `04_dq_export_tables` | Loads each rule's CSV into `Exports.dq_rule_<id>` | Scheduled, after `03` |
-| `05_dq_rule_onboarding_csv` | Functional team's `rule_catalog.csv` → checks → `dq_rule_catalog` (same MERGE as `02`) | Scheduled, **first** in the pipeline |
+| `00_dq_config_v2` | Paths, table names, **templates**, schemas, helpers | Never on its own – loaded with `%run` |
+| `01_dq_setup_v2` | Cut-over: backs up and recreates the changed tables, creates the new ones and the rule folders | **Once** |
+| `02_dq_rule_onboarding_v2` | Rule details → `dq_rule_catalog` (MERGE), with a test cell | When rules are added or changed |
+| `03_dq_runner_v2` | Runs all active rules, writes issues, counts (overall + per OU), CSVs, OU dimension | Scheduled |
+| `04_dq_export_tables_v2` | Loads each rule's CSV into `Exports.dq_rule_<id>` | Scheduled, after `03_v2` |
+| `05_dq_rule_onboarding_csv_v2` | Functional team's `rule_catalog.csv` → checks → `dq_rule_catalog` (same MERGE as `02_v2`) | Scheduled, **first** in the pipeline |
 
 ## Rule files (`Files/dq_rules/`)
 
@@ -45,7 +45,7 @@ Files/dq_rules/
 | `severity`, `business_owner`, `is_active`, `created_ts`, `modified_ts` | |
 
 ## Templates
-`TEMPLATE_COLUMNS` in `00_dq_config` holds one column list per `level_name`. The runner applies these rules:
+`TEMPLATE_COLUMNS` in `00_dq_config_v2` holds one column list per `level_name`. The runner applies these rules:
 - a template column that exists in the query result is taken
 - a template column that is missing is left blank
 - an extra column is not loaded into the issues table
@@ -81,24 +81,24 @@ semantic model first, then drop them.
 ### One-time cut-over
 1. **Import** the 5 notebooks (*Import → Notebook*) into the workspace. Keep the names. In each notebook, set
    **Language = Python** and attach `Customer_MDM_PoC` as the default lakehouse.
-2. **`00_dq_config`:** check `OU_SOURCE_SQL`, `SHAREPOINT_FOLDER_URL`, and the templates (add the site and site-use columns
+2. **`00_dq_config_v2`:** check `OU_SOURCE_SQL`, `SHAREPOINT_FOLDER_URL`, and the templates (add the site and site-use columns
    when you have them).
-3. **`01_dq_setup`:** set `CONFIRM_RECREATE = True` and run all cells. The old tables are copied to
+3. **`01_dq_setup_v2`:** set `CONFIRM_RECREATE = True` and run all cells. The old tables are copied to
    `Files/dq_backup/<timestamp>/`.
 4. **Upload rule files:** in the lakehouse, open *Files → dq_rules → rules* and *population*, then *Upload*. The sample files are in
    this repo under `dq_rules/`.
-5. **`02_dq_rule_onboarding`:** list the rules, run the **test** cell and fix anything marked `ERROR`, then run the **MERGE** cell.
-6. **`03_dq_runner`:** run it manually once and check the result table at the end.
-7. **`04_dq_export_tables`:** run it manually once.
+5. **`02_dq_rule_onboarding_v2`:** list the rules, run the **test** cell and fix anything marked `ERROR`, then run the **MERGE** cell.
+6. **`03_dq_runner_v2`:** run it manually once and check the result table at the end.
+7. **`04_dq_export_tables_v2`:** run it manually once.
 8. **Semantic model:** refresh the table schemas (*Edit tables*), remove the dropped columns and tables, add the new tables and relationships (see below).
 
 ### Daily pipeline
 ```
-[Notebook] 05_dq_rule_onboarding_csv --on completion--> [Notebook] 03_dq_runner ─┬─> [Notebook] 04_dq_export_tables
+[Notebook] 05_dq_rule_onboarding_csv_v2 --on completion--> [Notebook] 03_dq_runner_v2 ─┬─> [Notebook] 04_dq_export_tables_v2
                                                                          └─> [Copy data] Files/dq_exports/latest/*.csv -> SharePoint
 ```
-The old `04_dq_export` (CSV) and `05_dq_export_tables` are no longer needed: the runner writes the CSVs itself, and
-`04_dq_export_tables` reads them.
+The v1 notebooks `04_dq_export` (CSV) and `05_dq_export_tables` are no longer needed: the runner writes the CSVs itself, and
+`04_dq_export_tables_v2` reads them.
 
 ### Rules maintained by the functional team (CSV)
 The functional team can manage rules with no notebook access. They edit files in `Files/dq_rules/`:
@@ -106,20 +106,20 @@ The functional team can manage rules with no notebook access. They edit files in
 - `rule_catalog.csv`: one row per rule, with the same columns as the catalog (without timestamps). It can be saved from
   Excel with `,` or `;`. `is_active` accepts true/false/yes/no/1/0.
 
-On the next pipeline run, `05_dq_rule_onboarding_csv` checks every row and MERGEs the valid ones. Invalid rows are skipped,
+On the next pipeline run, `05_dq_rule_onboarding_csv_v2` checks every row and MERGEs the valid ones. Invalid rows are skipped,
 and the reasons are written to `Files/dq_rules/rule_catalog_errors.csv`, so the team can fix them themselves. The checks are:
 - whole-number, unique `rule_id`
 - known `level_name`
 - the sql and population files exist
 - valid `is_active`
 
-Rules missing from the CSV are not deleted; set `is_active=false` to stop one. `02` keeps working for manual changes,
+Rules missing from the CSV are not deleted; set `is_active=false` to stop one. `02_v2` keeps working for manual changes,
 but if a rule is maintained in both, the last one to run wins, so it's better to use one of them per rule.
 The activity runs *on completion*, not *on success*, so a CSV problem never stops the daily run.
 
 ### Adding a rule later
 1. Upload the `.sql` file, and if needed a new population file.
-2. Add the rule in `02`, run test + MERGE.
+2. Add the rule in `02_v2`, run test + MERGE.
 3. The next scheduled run picks it up.
 
 ## Semantic model changes

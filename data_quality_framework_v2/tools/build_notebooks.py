@@ -26,10 +26,10 @@ def save(name, cells):
 
 
 # =====================================================================================================  00 config
-save("00_dq_config", [
+save("00_dq_config_v2", [
 ("markdown", r'''
 # 00 – DQ Config (shared, v2)
-Loaded by every other DQ notebook with `%run 00_dq_config`. Do not run on its own or schedule it.
+Loaded by every other DQ notebook with `%run 00_dq_config_v2`. Do not run on its own or schedule it.
 
 **All notebooks in v2 are Python notebooks** (Language = Python, not PySpark), with `Customer_MDM_PoC` as default lakehouse.
 '''),
@@ -236,7 +236,7 @@ print(f"DQ config v2 loaded: tables in {TABLES_ROOT}/{DQ_SCHEMA}\nrules in {RULE
 ])
 
 # =====================================================================================================  01 setup
-save("01_dq_setup", [
+save("01_dq_setup_v2", [
 ("markdown", r'''
 # 01 – DQ Setup v2 (run ONCE, at cut-over)
 Recreates the DQ tables whose schema changes in v2, after copying their current contents to
@@ -252,7 +252,7 @@ Recreates the DQ tables whose schema changes in v2, after copying their current 
 Set `CONFIRM_RECREATE = True` to run. After this: re-onboard the rules (`02`), then refresh the semantic model schema.
 '''),
 ("code", r'''
-%run 00_dq_config
+%run 00_dq_config_v2
 '''),
 ("code", r'''
 CONFIRM_RECREATE = False     # <- set to True to run the cut-over
@@ -311,7 +311,7 @@ print(f"backup of old tables: {backup_dir}")
 ])
 
 # =====================================================================================================  02 onboarding
-save("02_dq_rule_onboarding", [
+save("02_dq_rule_onboarding_v2", [
 ("markdown", r'''
 # 02 – DQ Rule Onboarding v2
 1. Put the failure query (T-SQL, exactly as written) in `Files/dq_rules/rules/`, e.g. `001_missing_customer_class.sql`
@@ -322,7 +322,7 @@ save("02_dq_rule_onboarding", [
 `rule_id` is the key – never reuse one. To stop a rule set `is_active=False` and MERGE again.
 '''),
 ("code", r'''
-%run 00_dq_config
+%run 00_dq_config_v2
 '''),
 ("code", r'''
 # Step 1: rules
@@ -381,7 +381,7 @@ dt(T_CATALOG).to_pandas().sort_values("rule_id")
 ])
 
 # =====================================================================================================  03 runner
-save("03_dq_runner", [
+save("03_dq_runner_v2", [
 ("markdown", r'''
 # 03 – DQ Runner v2 (schedule this)
 For each active rule in `dq_rule_catalog`:
@@ -394,7 +394,7 @@ Writes: `dq_issues_current` (overwrite), `dq_issues_history` (append), `dq_rule_
 `dq_export_files`, `dim_operating_unit`, `dq_run`. One failing rule does not stop the others.
 '''),
 ("code", r'''
-%run 00_dq_config
+%run 00_dq_config_v2
 '''),
 ("code", r'''
 # Step 1: start
@@ -594,17 +594,17 @@ notebookutils.notebook.exit(status)
 ])
 
 # =====================================================================================================  04 export tables
-save("04_dq_export_tables", [
+save("04_dq_export_tables_v2", [
 ("markdown", r'''
 # 04 – DQ Export Tables v2
 Loads every rule's CSV from the **latest** run (`Files/dq_exports/latest/`) into its own table in schema `Exports`:
 `Exports.dq_rule_<id>` – all columns of the rule's query (failures), plus `dq_rule_id`, `dq_exported_at`.
 Overwritten on every run. Summary per rule: `Exports.export_table_log`.
 
-Run in the pipeline **after** `03_dq_runner`. It reads the CSVs, so the queries are not executed again.
+Run in the pipeline **after** `03_dq_runner_v2`. It reads the CSVs, so the queries are not executed again.
 '''),
 ("code", r'''
-%run 00_dq_config
+%run 00_dq_config_v2
 '''),
 ("code", r'''
 files   = dt(T_EXPORT_FILES).to_pandas()
@@ -644,11 +644,11 @@ notebookutils.notebook.exit(f"tables={len(log) - n_err}; errors={n_err}")
 
 
 # =====================================================================================================  05 onboarding from CSV
-save("05_dq_rule_onboarding_csv", [
+save("05_dq_rule_onboarding_csv_v2", [
 ("markdown", r"""
 # 05 – DQ Rule Onboarding from CSV
 Reads `Files/dq_rules/rule_catalog.csv` (maintained by the functional team), checks every row and MERGEs the valid
-rows into `dq_rule_catalog` – the same table and the same MERGE as `02_dq_rule_onboarding`.
+rows into `dq_rule_catalog` – the same table and the same MERGE as `02_dq_rule_onboarding_v2`.
 
 - Invalid rows are **skipped** (the others still load) and listed in `Files/dq_rules/rule_catalog_errors.csv`,
   so the functional team sees what to fix without opening a notebook.
@@ -658,7 +658,7 @@ rows into `dq_rule_catalog` – the same table and the same MERGE as `02_dq_rule
 Run it as the **first activity** of the daily pipeline (so CSV changes apply to that run), or on its own.
 """),
 ("code", r"""
-%run 00_dq_config
+%run 00_dq_config_v2
 """),
 ("code", r"""
 # Step 1: read the CSV (comma or semicolon - Excel in European locales saves with ';')
