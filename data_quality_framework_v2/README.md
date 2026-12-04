@@ -24,7 +24,7 @@ Files/dq_rules/
 ├── rules/        001_missing_customer_class.sql, ...   failure query, T-SQL exactly as written
 └── population/   account.sql, site.sql, site_use.sql    denominator: returns ORG_ID, TOTAL
 ```
-- **Failure query** returns the failing rows in the template of its `level_name`. Extra columns are allowed: they go to the
+- **Failure query** returns the failing rows, using template column names where they apply. Extra columns are allowed: they go to the
   CSV and the `Exports` table but not to the issues table. `[Column Name]` with spaces becomes `COLUMN_NAME`.
 - **Population query** returns `ORG_ID, TOTAL`, one row per OU. `ORG_ID` may be NULL; that row counts as "Unassigned" (-1).
   For a rule's per-OU pass rate to make sense, its failure query and its population query must fill `ORG_ID` the same way.
@@ -38,22 +38,23 @@ Files/dq_rules/
 | `rule_id` | 1 (key, never reused) |
 | `rule_name`, `rule_description` | |
 | `object_name` | Customer Master |
-| `level_name` | CUSTOMER_ACCOUNT / CUSTOMER_SITE / CUSTOMER_SITE_USE (key of `TEMPLATE_COLUMNS`) |
+| `level_name` | free text, e.g. CUSTOMER_ACCOUNT / CUSTOMER_SITE (label only) |
 | `dimension_name` | Completeness (matches `dq_dimension`) |
 | `sql_file` | 001_missing_customer_class.sql (in `rules/`) |
 | `denominator_sql` | account (→ `population/account.sql`) |
 | `severity`, `business_owner`, `is_active`, `created_ts`, `modified_ts` | |
 
-## Templates
-`TEMPLATE_COLUMNS` in `00_dq_config_v2` holds one column list per `level_name`. The runner applies these rules:
-- a template column that exists in the query result is taken
-- a template column that is missing is left blank
-- an extra column is not loaded into the issues table
+## Template
+There is **one** template for all rules: `ISSUE_TEMPLATE` in `00_dq_config_v2`, a single list containing the account, site,
+site-use and DQ columns. Each rule fills whatever template columns its query returns, matched **by name** after
+`[Column Name]` becomes `COLUMN_NAME`:
+- template columns the query doesn't return stay blank
+- extra query columns aren't loaded into `dq_issues_current` (they stay in the CSV and the `Exports` table)
 - every value is stored as text
 
-To **add a column**, add it to the list. `dq_issues_current` is overwritten with the new schema, and `dq_issues_history` is
-appended with schema merge, so the new column appears with no table change. To **add a level**, add a list and use
-its name as `level_name`.
+`level_name` is **free text**: any value works, and it's only used as a label and slicer in the dashboard.
+To **add a column**, add its name to `ISSUE_TEMPLATE`. `dq_issues_current` is overwritten with the new schema and
+`dq_issues_history` is appended with schema merge, so no table change is needed.
 
 ## Tables
 
@@ -81,8 +82,8 @@ semantic model first, then drop them.
 ### One-time cut-over
 1. **Import** the 5 notebooks (*Import → Notebook*) into the workspace. Keep the names. In each notebook, set
    **Language = Python** and attach `Customer_MDM_PoC` as the default lakehouse.
-2. **`00_dq_config_v2`:** check `OU_SOURCE_SQL`, `SHAREPOINT_FOLDER_URL`, and the templates (add the site and site-use columns
-   when you have them).
+2. **`00_dq_config_v2`:** check `OU_SOURCE_SQL`, `SHAREPOINT_FOLDER_URL`, and `ISSUE_TEMPLATE` (add the site and site-use
+   columns when you have them).
 3. **`01_dq_setup_v2`:** set `CONFIRM_RECREATE = True` and run all cells. The old tables are copied to
    `Files/dq_backup/<timestamp>/`.
 4. **Upload rule files:** in the lakehouse, open *Files → dq_rules → rules* and *population*, then *Upload*. The sample files are in
@@ -109,7 +110,6 @@ The functional team can manage rules with no notebook access. They edit files in
 On the next pipeline run, `05_dq_rule_onboarding_csv_v2` checks every row and MERGEs the valid ones. Invalid rows are skipped,
 and the reasons are written to `Files/dq_rules/rule_catalog_errors.csv`, so the team can fix them themselves. The checks are:
 - whole-number, unique `rule_id`
-- known `level_name`
 - the sql and population files exist
 - valid `is_active`
 

@@ -25,7 +25,7 @@ nu=types.SimpleNamespace(data=types.SimpleNamespace(connect_to_artifact=lambda *
 g={"notebookutils":nu, "display":lambda x: print(x.to_string() if hasattr(x,"to_string") else x)}
 cfg=cells("00_dq_config_v2")[0].replace('LH_ROOT     = "/lakehouse/default"', f'LH_ROOT = "{ROOT}"')
 cfg=cfg.replace('TABLES_ROOT = f"abfss://{WORKSPACE_ID}@onelake.dfs.fabric.microsoft.com/{LAKEHOUSE_ID}/Tables"', 'TABLES_ROOT = TABLES_MOUNT')
-cfg=cfg.replace('CUSTOMER_SITE     = CUSTOMER_ACCOUNT + []', 'CUSTOMER_SITE = CUSTOMER_ACCOUNT + ["CUST_ACCT_SITE_ID", "POSTAL_CODE"]')
+cfg=cfg.replace('    # site            (add site columns here)', '    "CUST_ACCT_SITE_ID", "POSTAL_CODE",')
 exec(cfg,g)
 # pretend an old v1 table exists (to test backup)
 os.makedirs(g["T_RUN_LOG"]); open(g["T_RUN_LOG"]+"/old.txt","w").write("v1")
@@ -62,7 +62,7 @@ for x in cells("04_dq_export_tables_v2"): exec(x,g)
 print(DT(g["tpath"]("dq_rule_001","Exports")).to_pandas())
 print("backup dir:", os.listdir(g["FILES_ROOT"]+"/dq_backup"))
 print("\n######## ADD TEMPLATE COLUMN + RUN AGAIN")
-g["CUSTOMER_ACCOUNT"].append("NEW_TEST_COL"); g["TEMPLATE_COLUMNS"]["CUSTOMER_ACCOUNT"]=g["CUSTOMER_ACCOUNT"]
+g["ISSUE_TEMPLATE"].append("NEW_TEST_COL")
 for x in cells("03_dq_runner_v2"): exec(x,g)
 cur=DT(g["T_ISSUES_CURRENT"]).to_pandas(); his=DT(g["T_ISSUES_HISTORY"]).to_pandas()
 print("current has NEW_TEST_COL:", "NEW_TEST_COL" in cur.columns, "| history has NEW_TEST_COL:", "NEW_TEST_COL" in his.columns, "| history rows:", len(his))

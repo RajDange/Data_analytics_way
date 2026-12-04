@@ -100,34 +100,26 @@ TIMEZONE               = "Asia/Kolkata"            # run_date and DQ_DETECTED_DA
 REPLACE_SAME_DAY_RUN   = True                      # rerun on the same day replaces that day's results
 HISTORY_RETENTION_DAYS = 180                       # dq_issues_history + CSV archive folders
 
-# ---------------- Templates ----------------
-# One list per level_name. Runner: column exists -> taken, missing -> blank, extra -> not loaded (still in the CSV).
-# DQ_DETECTED_DATE is set by the runner, so it is not listed here.
-CUSTOMER_ACCOUNT = [
+# ---------------- Template ----------------
+# ONE template for all rules. Each rule fills the columns its query returns (matched by name, after
+# [Column Name] -> COLUMN_NAME); template columns the query does not return stay blank; extra query columns are
+# not loaded into dq_issues_current (they stay in the rule's CSV). level_name is free text (label / slicer only).
+# To add a column: add its name to the list. DQ_DETECTED_DATE is set by the runner, so it is not listed here.
+ISSUE_TEMPLATE = [
+    # account
     "ACCOUNT_NUMBER", "ACCOUNT_NAME", "PARTY_NAME", "PARTY_NUMBER", "SITE_NUMBER", "ORG_ID", "OU_NAME",
-    "CUST_ACCOUNT_ID", "PARTY_ID", "ACCOUNT_STATUS", "CUSTOMER_CLASS_CODE", "VALIDATION_ISSUE",
-    "DQ_RULE_NAME", "DQ_FIELD", "DQ_CURRENT_VALUE", "DQ_EXPECTED_VALUE", "DQ_ACTION_REQUIRED",
+    "CUST_ACCOUNT_ID", "PARTY_ID", "ACCOUNT_STATUS", "CUSTOMER_CLASS_CODE",
+    # site            (add site columns here)
+    # site use        (add site-use columns here)
+    # DQ output
+    "VALIDATION_ISSUE", "DQ_RULE_NAME", "DQ_FIELD", "DQ_CURRENT_VALUE", "DQ_EXPECTED_VALUE", "DQ_ACTION_REQUIRED",
 ]
-CUSTOMER_SITE     = CUSTOMER_ACCOUNT + []          # TODO: add the site-level columns
-CUSTOMER_SITE_USE = CUSTOMER_SITE + []             # TODO: add the site-use-level columns
-
-TEMPLATE_COLUMNS = {
-    "CUSTOMER_ACCOUNT":  CUSTOMER_ACCOUNT,
-    "CUSTOMER_SITE":     CUSTOMER_SITE,
-    "CUSTOMER_SITE_USE": CUSTOMER_SITE_USE,
-}
 
 # Columns the runner adds to every issue row
 ISSUE_META_COLUMNS = ["RUN_ID", "DQ_RULE_ID", "OBJECT_NAME", "LEVEL_NAME", "DQ_DETECTED_DATE", "DQ_ORG_ID"]
 
-def all_template_columns():                        # every template column once, in first-seen order
-    seen, out = set(), []
-    for cols in TEMPLATE_COLUMNS.values():
-        for c in cols:
-            if c not in seen:
-                seen.add(c)
-                out.append(c)
-    return out
+def all_template_columns():                        # template columns once each, in list order
+    return list(dict.fromkeys(ISSUE_TEMPLATE))
 
 # ---------------- Table schemas (pyarrow) ----------------
 TS = pa.timestamp("us", tz="UTC")                  # timestamps are stored in UTC
@@ -332,7 +324,7 @@ rules = [
         rule_name="Missing Customer Class 1 or Customer Class 2",
         rule_description="Customer Class 1 and Customer Class 2 must both be populated",
         object_name="Customer Master",
-        level_name="CUSTOMER_ACCOUNT",          # key of TEMPLATE_COLUMNS in 00_dq_config
+        level_name="CUSTOMER_ACCOUNT",          # free text: label / slicer only
         dimension_name="Completeness",
         sql_file="001_missing_customer_class.sql",
         denominator_sql="account",              # -> population/account.sql
@@ -349,10 +341,11 @@ conn = sql_endpoint()
 for r in rules:
     print(f"Rule {r['rule_id']}: {r['rule_name']}")
     try:
-        assert r["level_name"] in TEMPLATE_COLUMNS, f"unknown level_name {r['level_name']}"
         df = clean_columns(conn.query(read_text(f"{RULE_SQL_DIR}/{r['sql_file']}")))
-        missing = [c for c in TEMPLATE_COLUMNS[r["level_name"]] if c not in df.columns]
-        print(f"   failure query OK: {len(df)} rows" + (f" | template columns missing (will be blank): {missing}" if missing else ""))
+        filled = [c for c in all_template_columns() if c in df.columns]
+        extra  = [c for c in df.columns if c not in all_template_columns() and c != "DQ_DETECTED_DATE"]
+        print(f"   failure query OK: {len(df)} rows | template columns filled: {len(filled)}/{len(all_template_columns())}")
+        print(f"   extra columns (CSV only): {extra}")
 
         pop_file = r["denominator_sql"] if r["denominator_sql"].endswith(".sql") else r["denominator_sql"] + ".sql"
         pop = clean_columns(conn.query(read_text(f"{POPULATION_DIR}/{pop_file}")))
@@ -387,7 +380,7 @@ save("03_dq_runner_v2", [
 For each active rule in `dq_rule_catalog`:
 1. run its `.sql` file **as-is** on the SQL analytics endpoint (T-SQL)
 2. clean column names, write **all columns** to its CSV (`latest/` + dated `archive/`)
-3. shape the rows to its template (`level_name`) and add RUN_ID, DQ_RULE_ID, OBJECT_NAME, LEVEL_NAME, DQ_DETECTED_DATE, DQ_ORG_ID
+3. shape the rows to the template (`ISSUE_TEMPLATE`) and add RUN_ID, DQ_RULE_ID, OBJECT_NAME, LEVEL_NAME, DQ_DETECTED_DATE, DQ_ORG_ID
 4. failed = rows returned; total = its population query (`ORG_ID, TOTAL`); counts overall and per OU
 
 Writes: `dq_issues_current` (overwrite), `dq_issues_history` (append), `dq_rule_run_log`, `dq_rule_run_log_ou`,
@@ -463,7 +456,7 @@ for r in rules.itertuples(index=False):
                               row_count=len(df), exported_at=now_utc(), status="SUCCESS", error_message=None))
 
         # 3. template: exists -> taken, missing -> blank, extra -> dropped
-        tmpl = TEMPLATE_COLUMNS[r.level_name]
+        tmpl = all_template_columns()
         issues = pd.DataFrame({c: (df[c] if c in df.columns else pd.Series([None] * len(df), dtype="string"))
                                for c in tmpl}, index=df.index)
         org = pd.to_numeric(issues["ORG_ID"], errors="coerce") if "ORG_ID" in issues.columns \
@@ -688,11 +681,9 @@ for i, row in csv.iterrows():
         problems.append("rule_id must be a whole number")
     elif row["rule_id"] in dup_ids:
         problems.append("rule_id appears more than once")
-    for c in ["rule_name", "object_name", "level_name", "sql_file", "denominator_sql"]:
+    for c in ["rule_name", "sql_file", "denominator_sql"]:
         if not row[c]:
             problems.append(f"{c} is empty")
-    if row["level_name"] and row["level_name"] not in TEMPLATE_COLUMNS:
-        problems.append(f"level_name must be one of {list(TEMPLATE_COLUMNS)}")
     if row["sql_file"] and not os.path.isfile(f"{RULE_SQL_DIR}/{row['sql_file']}"):
         problems.append(f"sql_file not found in Files/dq_rules/rules/")
     pop_file = row["denominator_sql"] if row["denominator_sql"].endswith(".sql") else row["denominator_sql"] + ".sql"
