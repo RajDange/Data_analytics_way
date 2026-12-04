@@ -223,6 +223,11 @@ def read_text(path):
 def sql_endpoint():
     return notebookutils.data.connect_to_artifact(LAKEHOUSE, type="Lakehouse")
 
+def run_query(conn, sql):
+    """conn.query returns None when the query has no rows -> always return a DataFrame."""
+    df = conn.query(sql)
+    return df if df is not None else pd.DataFrame()
+
 print(f"DQ config v2 loaded: tables in {TABLES_ROOT}/{DQ_SCHEMA}\nrules in {RULES_ROOT}")
 '''),
 ])
@@ -341,14 +346,17 @@ conn = sql_endpoint()
 for r in rules:
     print(f"Rule {r['rule_id']}: {r['rule_name']}")
     try:
-        df = clean_columns(conn.query(read_text(f"{RULE_SQL_DIR}/{r['sql_file']}")))
+        df = clean_columns(run_query(conn, read_text(f"{RULE_SQL_DIR}/{r['sql_file']}")))
         filled = [c for c in all_template_columns() if c in df.columns]
         extra  = [c for c in df.columns if c not in all_template_columns() and c != "DQ_DETECTED_DATE"]
         print(f"   failure query OK: {len(df)} rows | template columns filled: {len(filled)}/{len(all_template_columns())}")
         print(f"   extra columns (CSV only): {extra}")
 
         pop_file = r["denominator_sql"] if r["denominator_sql"].endswith(".sql") else r["denominator_sql"] + ".sql"
-        pop = clean_columns(conn.query(read_text(f"{POPULATION_DIR}/{pop_file}")))
+        pop = clean_columns(run_query(conn, read_text(f"{POPULATION_DIR}/{pop_file}")))
+        if pop.empty:
+            print("   population returned no rows -> total = 0 (pass rate will be empty)")
+            continue
         assert "TOTAL" in pop.columns, "population query must return a TOTAL column (and ORG_ID)"
         print(f"   population OK: total={int(pd.to_numeric(pop['TOTAL']).sum())}, OUs={len(pop)}")
     except Exception as e:
@@ -423,7 +431,9 @@ population_cache = {}            # population file -> DataFrame(ORG_ID, TOTAL), 
 def population(name):
     file = name if name.endswith(".sql") else name + ".sql"
     if file not in population_cache:
-        pop = clean_columns(conn.query(read_text(f"{POPULATION_DIR}/{file}")))
+        pop = clean_columns(run_query(conn, read_text(f"{POPULATION_DIR}/{file}")))
+        if "TOTAL" not in pop.columns:                          # population query returned no rows
+            pop = pd.DataFrame({"ORG_ID": pd.Series(dtype="float64"), "TOTAL": pd.Series(dtype="int64")})
         pop["ORG_ID"] = (pd.to_numeric(pop["ORG_ID"], errors="coerce") if "ORG_ID" in pop.columns
                          else pd.Series(dtype="float64", index=pop.index))
         pop["ORG_ID"] = pop["ORG_ID"].fillna(UNASSIGNED_ORG).astype("int64")
@@ -443,7 +453,9 @@ for r in rules.itertuples(index=False):
         sql_hash = hashlib.sha256(sql_text.encode("utf-8")).hexdigest()[:16]
 
         # 1. run the failure query as-is, clean column names, everything as text
-        df = clean_columns(conn.query(sql_text))
+        df = clean_columns(run_query(conn, sql_text))
+        if df.shape[1] == 0:                                    # no rows and no columns: CSV gets the template header
+            df = pd.DataFrame(columns=all_template_columns())
         for c in df.columns:
             df[c] = to_text(df[c])
         if "DQ_DETECTED_DATE" in df.columns:
@@ -526,7 +538,7 @@ if file_rows:
 ("code", r'''
 # Step 5: OU dimension = OU names + every org_id seen in this run + Unassigned (-1), with region / country
 try:
-    ou = clean_columns(conn.query(OU_SOURCE_SQL))
+    ou = clean_columns(run_query(conn, OU_SOURCE_SQL))
     ou = pd.DataFrame({"org_id": pd.to_numeric(ou["ORG_ID"], errors="coerce"), "ou_name": ou["OU_NAME"].astype("string")})
     ou = ou.dropna(subset=["org_id"])
 except Exception as e:
@@ -542,7 +554,7 @@ ou = pd.concat([ou,
 ou = ou.drop_duplicates("org_id")
 
 try:
-    reg = clean_columns(conn.query(OU_REGION_SQL))
+    reg = clean_columns(run_query(conn, OU_REGION_SQL))
     reg = pd.DataFrame({"org_id": pd.to_numeric(reg["ORG_ID"], errors="coerce"),
                         "region": reg["REGION"].astype("string"), "country": reg["COUNTRY"].astype("string")}) \
             .dropna(subset=["org_id"]).drop_duplicates("org_id")
