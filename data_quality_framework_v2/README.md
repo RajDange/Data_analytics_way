@@ -44,25 +44,37 @@ Files/dq_rules/
 | `denominator_sql` | account (→ `population/account.sql`) |
 | `severity`, `business_owner`, `is_active`, `created_ts`, `modified_ts` | |
 
-## Template
-There is **one** template for all rules: `ISSUE_TEMPLATE` in `00_dq_config_v2`, a single list containing the account, site,
-site-use and DQ columns. Each rule fills whatever template columns its query returns, matched **by name** after
-`[Column Name]` becomes `COLUMN_NAME`:
-- template columns the query doesn't return stay blank
-- extra query columns aren't loaded into `dq_issues_current` (they stay in the CSV and the `Exports` table)
-- every value is stored as text
+## Templates and objects (one issues table per object)
+`OBJECTS` in `00_dq_config_v2` maps each `object_name` to its template and its two issues tables:
 
-`level_name` is **free text**: any value works, and it's only used as a label and slicer in the dashboard.
-To **add a column**, add its name to `ISSUE_TEMPLATE`. `dq_issues_current` is overwritten with the new schema and
-`dq_issues_history` is appended with schema merge, so no table change is needed.
+```python
+OBJECTS = {
+    "Customer Master": (CUSTOMER_TEMPLATE, "dq_issues_current",          "dq_issues_history"),
+    "Supplier Master": (SUPPLIER_TEMPLATE, "dq_issues_current_supplier", "dq_issues_history_supplier"),
+}
+```
+- A rule fills the columns of **its object's template** that its query returns, matched by name after `[Column Name]`
+  becomes `COLUMN_NAME`. Template columns it doesn't return stay blank; extra columns go only to the CSV and `Exports`.
+- `object_name` must be a key of `OBJECTS`. A rule with an unknown object is logged as FAILED, and the CSV onboarding
+  rejects it. `level_name` is free text, used as a label only.
+- Run logs, OU logs, export files, CSVs and `dim_operating_unit` are shared by all objects.
+
+**To add an object:**
+1. Write its template list.
+2. Add one line to `OBJECTS`.
+3. Run **only Step 2** of `01_dq_setup_v2`, which creates its two tables.
+4. Add its rules with that `object_name`. Rule IDs must be unique across all objects, e.g. a range per object.
+
+**To add a column:** add it to the object's template. The current table is overwritten with the new schema, and the history
+table is appended with schema merge. Renaming or removing a column breaks Power BI visuals that use it.
 
 ## Tables
 
 | Table | Write | Content |
 |---|---|---|
 | `dq_rule_catalog` | MERGE (02) | Rules (see above) |
-| `dq_issues_current` | overwrite | Issues of the latest run: `RUN_ID, DQ_RULE_ID, OBJECT_NAME, LEVEL_NAME, DQ_DETECTED_DATE, DQ_ORG_ID` + all template columns (separate columns, text) |
-| `dq_issues_history` | append, partitioned by `DQ_DETECTED_DATE` | Same columns, every run. Retention `HISTORY_RETENTION_DAYS` |
+| `dq_issues_current` (+ one per object, see `OBJECTS`) | overwrite | Issues of the latest run: `RUN_ID, DQ_RULE_ID, OBJECT_NAME, LEVEL_NAME, DQ_DETECTED_DATE, DQ_ORG_ID` + all template columns (separate columns, text) |
+| `dq_issues_history` (+ one per object) | append, partitioned by `DQ_DETECTED_DATE` | Same columns, every run. Retention `HISTORY_RETENTION_DAYS` |
 | `dq_rule_run_log` | append | Per rule per run: `total_count` (denominator), `failed_count` (rows), `passed_count`, `pass_rate`, `status`, `error_message`, `duration_sec`, `sql_file`, `sql_hash`, `denominator_sql` |
 | `dq_rule_run_log_ou` | append | Same counts per rule per run **per OU** (`org_id`, -1 = Unassigned). The OU rows add up to the overall row. |
 | `dim_operating_unit` | overwrite | `org_id, ou_name, region, country` from `hr_operating_units`, `dq_ou_region_map`, every OU seen in the run, and -1 |
@@ -132,3 +144,7 @@ The activity runs *on completion*, not *on success*, so a CSV problem never stop
   - Change: `Failing Records (Current)` = `COUNTROWS(dq_issues_current)`.
   - Remove: `Records Failing > 30 Days` and `Avg Days Failing`.
 - **Columns:** the Rule Audit table uses `sql_hash` instead of `rule_version`. New slicers: `object_name` and `level_name`.
+
+## Source of truth
+The notebooks in `notebooks/` are exported from Fabric, with outputs cleared, and are the source of truth.
+To change them, edit them in Fabric, export them as .ipynb, and commit.
